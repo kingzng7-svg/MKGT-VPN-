@@ -30,6 +30,15 @@ jobs:
           <html lang="fr">
           <head>
           <meta charset="utf-8">
+          <script>
+          window.addEventListener('error',function(e){
+            var d=document.getElementById('err');
+            if(!d){d=document.createElement('div');d.id='err';
+              d.style.cssText='position:fixed;top:0;left:0;right:0;z-index:99;background:#b00020;color:#fff;padding:10px 12px;font:12px monospace;word-break:break-all';
+              (document.body||document.documentElement).appendChild(d);}
+            d.textContent='Erreur : '+e.message+' (ligne '+e.lineno+')';
+          });
+          </script>
           <title>Howdy VPN</title>
           <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
           <meta name="color-scheme" content="dark">
@@ -132,7 +141,7 @@ jobs:
             </button>
           </main>
 
-          <footer>Ton Howdy ID : <b id="idShort">…</b> · aucun compte, aucun journal</footer>
+          <footer>Ton Howdy ID : <b id="idShort">…</b> · aucun compte, aucun journal · <span id="ver">v2 : code non démarré</span></footer>
 
           <!-- Serveurs -->
           <div class="sheet" id="serversSheet">
@@ -201,8 +210,12 @@ jobs:
 
           /* ---------- Pont vers le code natif (Capacitor) ---------- */
           /* Plugin natif attendu : VpnPlugin.connect({server, howdyId}), .disconnect() */
-          const native = (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())
-            ? window.Capacitor.registerPlugin("VpnPlugin") : null;
+          let native = null;
+          try{
+            if (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()){
+              native = window.Capacitor.registerPlugin("VpnPlugin");
+            }
+          }catch(e){ native = null; }
           async function vpnConnect(server){
             if (native) return native.connect({ server: server.host, howdyId: howdyId() });
             await new Promise(r => setTimeout(r, 1400)); // simulation dans le navigateur
@@ -326,6 +339,7 @@ jobs:
           $("openSettings").onclick = () => openSheet("settingsSheet");
 
           showId(); render();
+          document.getElementById("ver").textContent = "v2";
           </script>
           </body>
           </html>
@@ -379,212 +393,4 @@ jobs:
           import kotlinx.coroutines.Dispatchers
           import kotlinx.coroutines.SupervisorJob
           import kotlinx.coroutines.launch
-          import org.json.JSONObject
-          import java.net.HttpURLConnection
-          import java.net.InetAddress
-          import java.net.URL
-
-          /** Tunnel unique nommé "howdy". */
-          class HowdyTunnel : Tunnel {
-              override fun getName() = "howdy"
-              override fun onStateChange(newState: Tunnel.State) {}
-          }
-
-          @CapacitorPlugin(name = "VpnPlugin")
-          class VpnPlugin : Plugin() {
-
-              private lateinit var backend: GoBackend
-              private val tunnel = HowdyTunnel()
-              private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-
-              override fun load() {
-                  backend = GoBackend(context.applicationContext)
-              }
-
-              // ---------- connect ----------
-              @PluginMethod
-              fun connect(call: PluginCall) {
-                  if (call.getString("server").isNullOrBlank()) {
-                      call.reject("Serveur manquant")
-                      return
-                  }
-                  // Android demande l'accord de l'utilisateur la première fois
-                  val intent = VpnService.prepare(activity)
-                  if (intent != null) {
-                      startActivityForResult(call, intent, "onVpnPermission")
-                  } else {
-                      startTunnel(call)
-                  }
-              }
-
-              @ActivityCallback
-              fun onVpnPermission(call: PluginCall?, result: ActivityResult) {
-                  if (call == null) return
-                  if (result.resultCode == Activity.RESULT_OK) startTunnel(call)
-                  else call.reject("Permission VPN refusée")
-              }
-
-              private fun startTunnel(call: PluginCall) {
-                  val host = call.getString("server")!!
-                  scope.launch {
-                      try {
-                          val keys = loadOrCreateKeys()
-                          val reg = register(host, keys.publicKey.toBase64())
-
-                          val iface = Interface.Builder()
-                              .setKeyPair(keys)
-                              .addAddress(InetNetwork.parse(reg.getString("address")))   // ex. 10.8.0.5/32
-                              .addDnsServer(InetAddress.getByName(reg.optString("dns", "1.1.1.1")))
-                              .build()
-
-                          val peer = Peer.Builder()
-                              .setPublicKey(Key.fromBase64(reg.getString("serverPublicKey")))
-                              .setEndpoint(InetEndpoint.parse(reg.getString("endpoint"))) // ex. fr1.example.com:51820
-                              .addAllowedIp(InetNetwork.parse("0.0.0.0/0"))
-                              .addAllowedIp(InetNetwork.parse("::/0"))                    // évite les fuites IPv6
-                              .setPersistentKeepalive(25)
-                              .build()
-
-                          val config = Config.Builder().setInterface(iface).addPeer(peer).build()
-                          backend.setState(tunnel, Tunnel.State.UP, config)
-
-                          call.resolve(JSObject().put("connected", true))
-                      } catch (e: Exception) {
-                          call.reject("Connexion impossible : ${e.message}")
-                      }
-                  }
-              }
-
-              // ---------- disconnect ----------
-              @PluginMethod
-              fun disconnect(call: PluginCall) {
-                  scope.launch {
-                      try {
-                          backend.setState(tunnel, Tunnel.State.DOWN, null)
-                          call.resolve(JSObject().put("connected", false))
-                      } catch (e: Exception) {
-                          call.reject("Déconnexion impossible : ${e.message}")
-                      }
-                  }
-              }
-
-              // ---------- état ----------
-              @PluginMethod
-              fun status(call: PluginCall) {
-                  val up = backend.getState(tunnel) == Tunnel.State.UP
-                  call.resolve(JSObject().put("connected", up))
-              }
-
-              // ---------- clés WireGuard (stockées chiffrées sur l'appareil) ----------
-              private fun prefs(): SharedPreferences {
-                  val master = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
-                  return EncryptedSharedPreferences.create(
-                      context, "howdy_keys", master,
-                      EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                      EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-                  )
-              }
-
-              private fun loadOrCreateKeys(): KeyPair {
-                  val p = prefs()
-                  val saved = p.getString("private_key", null)
-                  if (saved != null) return KeyPair(Key.fromBase64(saved))
-                  val fresh = KeyPair()
-                  p.edit().putString("private_key", fresh.privateKey.toBase64()).apply()
-                  return fresh
-              }
-
-              // ---------- enregistrement de la clé publique sur le serveur ----------
-              // Le serveur doit répondre en JSON : {address, serverPublicKey, endpoint, dns}
-              private fun register(host: String, publicKey: String): JSONObject {
-                  val conn = URL("https://$host/register").openConnection() as HttpURLConnection
-                  conn.requestMethod = "POST"
-                  conn.connectTimeout = 8000
-                  conn.readTimeout = 8000
-                  conn.doOutput = true
-                  conn.setRequestProperty("Content-Type", "application/json")
-                  conn.outputStream.use { it.write(JSONObject().put("publicKey", publicKey).toString().toByteArray()) }
-                  if (conn.responseCode != 200) throw Exception("serveur indisponible (${conn.responseCode})")
-                  return JSONObject(conn.inputStream.bufferedReader().readText())
-              }
-          }
-          HOWDY_EOF
-          cat > template/MainActivity.kt <<'HOWDY_EOF'
-          package com.howdy.vpn
-
-          import android.os.Bundle
-          import com.getcapacitor.BridgeActivity
-
-          class MainActivity : BridgeActivity() {
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  // Le plugin doit être enregistré AVANT super.onCreate
-                  registerPlugin(VpnPlugin::class.java)
-                  super.onCreate(savedInstanceState)
-              }
-          }
-          HOWDY_EOF
-
-
-      - name: Installer Capacitor
-        run: npm install
-
-      - name: Creer le projet Android et ajouter le plugin VPN
-        run: |
-          set -e
-          npx cap add android
-          D=android/app/src/main/java/com/howdy/vpn
-          rm -f $D/MainActivity.java
-          mkdir -p $D
-          cp template/VpnPlugin.kt template/MainActivity.kt $D/
-
-          # Kotlin dans le projet
-          python3 - <<'PY'
-          import re
-          p='android/build.gradle'; s=open(p).read()
-          s=s.replace("dependencies {","dependencies {\n        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:1.9.24'",1)
-          open(p,'w').write(s)
-          p='android/app/build.gradle'; s=open(p).read()
-          s=s.replace("apply plugin: 'com.android.application'","apply plugin: 'com.android.application'\napply plugin: 'kotlin-android'",1)
-          s+="""
-          android {
-              compileOptions {
-                  coreLibraryDesugaringEnabled true
-                  sourceCompatibility JavaVersion.VERSION_17
-                  targetCompatibility JavaVersion.VERSION_17
-              }
-              kotlinOptions { jvmTarget = '17' }
-          }
-          dependencies {
-              implementation 'com.wireguard.android:tunnel:1.0.20230706'
-              implementation 'androidx.security:security-crypto:1.1.0-alpha06'
-              implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
-              coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.0.4'
-          }
-          """
-          open(p,'w').write(s)
-          p='android/app/src/main/AndroidManifest.xml'; s=open(p).read()
-          s=s.replace("</manifest>",'    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n</manifest>')
-          open(p,'w').write(s)
-          PY
-
-
-      - name: Compiler l APK
-        run: |
-          cd android
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
-
-      - name: Renommer l APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk HowdyVPN.apk
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: HowdyVPN-apk
-          path: HowdyVPN.apk
-
-      - name: Publier l APK dans Releases
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: apk-${{ github.run_number }}
-          name: Howdy VPN (build ${{ github.run_number }})
-          files: HowdyVPN.apk
+          import org.json.JS
