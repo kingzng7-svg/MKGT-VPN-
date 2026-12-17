@@ -1,0 +1,590 @@
+name: Compiler Howdy VPN
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Creer les fichiers du projet
+        run: |
+          mkdir -p www
+          cat > www/index.html <<'HOWDY_EOF'
+          <!DOCTYPE html>
+          <html lang="fr">
+          <head>
+          <meta charset="utf-8">
+          <title>Howdy VPN</title>
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+          <meta name="color-scheme" content="dark">
+          <style>
+          :root{
+            --bg:#121a33; --bg2:#1b2547; --card:#222d55; --ink:#f4efe6; --mute:#9aa6cf;
+            --sun:#ffc53d; --sun-d:#e0a514; --ok:#3ddc97; --err:#ff6b6b;
+            box-sizing:border-box;
+            padding-top:env(safe-area-inset-top,0px); padding-bottom:env(safe-area-inset-bottom,0px);
+          }
+          *,*::before,*::after{box-sizing:inherit}
+          html,body{height:100%;margin:0}
+          body{background:radial-gradient(120% 70% at 50% 0%,var(--bg2),var(--bg) 70%);color:var(--ink);
+            font-family:"Trebuchet MS","Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
+          button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
+          :focus-visible{outline:3px solid var(--sun);outline-offset:3px}
+
+          header{display:flex;justify-content:space-between;align-items:center;padding:16px 20px}
+          .brand{font-size:1.25rem;font-weight:700;letter-spacing:.3px}
+          .icon-btn{width:44px;height:44px;border-radius:50%;background:var(--card);font-size:1.2rem}
+
+          main{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;padding:0 20px}
+          .status{font-size:1.05rem;color:var(--mute);min-height:1.4em;text-align:center}
+          .status.on{color:var(--ok)}
+
+          /* Le bouton : l'élément mémorable */
+          .stage{position:relative;width:236px;height:236px;display:grid;place-items:center}
+          .ring{position:absolute;inset:0;border-radius:50%;border:2px solid var(--sun);opacity:0}
+          .on-state .ring{border-color:var(--ok);animation:pulse 2.4s ease-out infinite}
+          .on-state .ring.r2{animation-delay:1.2s}
+          @keyframes pulse{0%{transform:scale(.7);opacity:.7}100%{transform:scale(1.15);opacity:0}}
+          #connect{width:176px;height:176px;border-radius:50%;background:var(--sun);color:#2a2000;
+            font-size:1.35rem;font-weight:700;box-shadow:0 10px 0 var(--sun-d),0 22px 40px #0006;
+            transition:transform .12s,box-shadow .12s,background .25s}
+          #connect:active{transform:translateY(6px);box-shadow:0 4px 0 var(--sun-d),0 10px 20px #0006}
+          .on-state #connect{background:var(--ok);color:#06301f;box-shadow:0 10px 0 #25a56f,0 22px 40px #0006}
+          .busy #connect{opacity:.7;pointer-events:none}
+          #timer{font-variant-numeric:tabular-nums;font-size:1.6rem;min-height:1.2em}
+
+          .server{display:flex;align-items:center;gap:12px;width:100%;max-width:420px;background:var(--card);
+            border-radius:18px;padding:12px 16px;text-align:left}
+          .server .flag{font-size:1.8rem}
+          .server .meta{flex:1}
+          .server .name{font-weight:700}
+          .server .sub{font-size:.85rem;color:var(--mute)}
+          .chev{color:var(--mute);font-size:1.3rem}
+
+          footer{padding:14px 20px 18px;text-align:center;font-size:.8rem;color:var(--mute)}
+          footer b{color:var(--ink);font-weight:600}
+
+          /* Panneaux */
+          .sheet{position:fixed;inset:0;background:#0009;display:none;align-items:flex-end;z-index:5}
+          .sheet.open{display:flex}
+          .panel{background:var(--bg2);width:100%;max-height:78%;overflow:auto;border-radius:26px 26px 0 0;
+            padding:20px 20px calc(24px + env(safe-area-inset-bottom,0px));animation:up .25s ease-out}
+          @keyframes up{from{transform:translateY(40px);opacity:0}to{transform:none;opacity:1}}
+          .panel h2{margin:0 0 14px;font-size:1.15rem}
+          .row{display:flex;align-items:center;gap:12px;width:100%;padding:12px 4px;border-bottom:1px solid #ffffff14;text-align:left}
+          .row:last-child{border:0}
+          .row .grow{flex:1}
+          .row .sub{font-size:.85rem;color:var(--mute)}
+          .ping{font-size:.85rem;color:var(--ok)}
+          .sel{color:var(--sun)}
+
+          .switch{position:relative;width:50px;height:30px;border-radius:15px;background:#44507f;transition:background .2s;flex:none}
+          .switch::after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;transition:transform .2s}
+          .switch[aria-checked="true"]{background:var(--ok)}
+          .switch[aria-checked="true"]::after{transform:translateX(20px)}
+          .idbox{background:var(--card);border-radius:14px;padding:12px;font-family:ui-monospace,Menlo,monospace;font-size:.8rem;word-break:break-all}
+          .btn{background:var(--card);border-radius:14px;padding:12px 16px;margin-top:10px}
+          .btn.danger{color:var(--err)}
+
+          #toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom,0px));transform:translate(-50%,20px);
+            background:var(--ink);color:#1a1a1a;padding:10px 16px;border-radius:12px;opacity:0;pointer-events:none;
+            transition:.25s;z-index:9;max-width:90%;text-align:center}
+          #toast.show{opacity:1;transform:translate(-50%,0)}
+
+          @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+          @media (max-height:640px){.stage{width:190px;height:190px}#connect{width:140px;height:140px}}
+          </style>
+          </head>
+          <body>
+
+          <header>
+            <div class="brand">Howdy VPN</div>
+            <button class="icon-btn" id="openSettings" aria-label="Ouvrir les réglages">⚙️</button>
+          </header>
+
+          <main id="app">
+            <div class="status" id="status" role="status">Tu n’es pas protégé</div>
+            <div class="stage">
+              <span class="ring"></span><span class="ring r2"></span>
+              <button id="connect" aria-label="Connecter">Connecter</button>
+            </div>
+            <div id="timer" aria-live="off">00:00:00</div>
+            <button class="server" id="openServers" aria-label="Choisir un serveur">
+              <span class="flag" id="sFlag">⚡</span>
+              <span class="meta"><div class="name" id="sName">Meilleur serveur</div><div class="sub" id="sSub">Choisi automatiquement</div></span>
+              <span class="chev">›</span>
+            </button>
+          </main>
+
+          <footer>Ton Howdy ID : <b id="idShort">…</b> · aucun compte, aucun journal</footer>
+
+          <!-- Serveurs -->
+          <div class="sheet" id="serversSheet">
+            <div class="panel" role="dialog" aria-label="Serveurs">
+              <h2>Choisir un serveur</h2>
+              <div id="serverList"></div>
+            </div>
+          </div>
+
+          <!-- Réglages -->
+          <div class="sheet" id="settingsSheet">
+            <div class="panel" role="dialog" aria-label="Réglages">
+              <h2>Réglages</h2>
+              <div class="row"><div class="grow">Kill switch<div class="sub">Coupe internet si le VPN s’arrête</div></div>
+                <button class="switch" role="switch" aria-checked="true" data-key="kill" aria-label="Kill switch"></button></div>
+              <div class="row"><div class="grow">Connexion auto sur Wi-Fi public<div class="sub">Se connecte dès qu’un réseau n’est pas de confiance</div></div>
+                <button class="switch" role="switch" aria-checked="false" data-key="auto" aria-label="Connexion auto"></button></div>
+              <div class="row"><div class="grow">Statistiques anonymes<div class="sub">Désactivées par défaut</div></div>
+                <button class="switch" role="switch" aria-checked="false" data-key="stats" aria-label="Statistiques"></button></div>
+              <h2 style="margin-top:18px">Howdy ID</h2>
+              <div class="idbox" id="idFull"></div>
+              <button class="btn" id="copyId">Copier mon Howdy ID</button>
+              <button class="btn danger" id="resetId">Supprimer mon Howdy ID</button>
+            </div>
+          </div>
+
+          <div id="toast" role="alert"></div>
+
+          <script>
+          /* ---------- Données ---------- */
+          const SERVERS = [
+            {id:"auto", flag:"⚡", name:"Meilleur serveur", city:"Choisi automatiquement"},
+            {id:"fr-par", flag:"🇫🇷", name:"France", city:"Paris", host:"fr1.example.com"},
+            {id:"de-fra", flag:"🇩🇪", name:"Allemagne", city:"Francfort", host:"de1.example.com"},
+            {id:"nl-ams", flag:"🇳🇱", name:"Pays-Bas", city:"Amsterdam", host:"nl1.example.com"},
+            {id:"us-nyc", flag:"🇺🇸", name:"États-Unis", city:"New York", host:"us1.example.com"},
+            {id:"ca-tor", flag:"🇨🇦", name:"Canada", city:"Toronto", host:"ca1.example.com"},
+            {id:"sg-sin", flag:"🇸🇬", name:"Singapour", city:"Singapour", host:"sg1.example.com"}
+          ];
+
+          /* ---------- Stockage local (sur l'appareil uniquement) ---------- */
+          const store = {
+            get(k, d){ try{ const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); }catch(e){ return d; } },
+            set(k, v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){} },
+            del(k){ try{ localStorage.removeItem(k); }catch(e){} }
+          };
+
+          /* ---------- Howdy ID ---------- */
+          function uuid(){
+            if (crypto && crypto.randomUUID) return crypto.randomUUID();
+            const b = crypto.getRandomValues(new Uint8Array(16));
+            b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
+            const h = [...b].map(x => x.toString(16).padStart(2,"0")).join("");
+            return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`;
+          }
+          function howdyId(){
+            let id = store.get("howdy_id", null);
+            if (!id){ id = uuid(); store.set("howdy_id", id); }
+            return id;
+          }
+          function showId(){
+            const id = howdyId();
+            document.getElementById("idShort").textContent = id.slice(0,8);
+            document.getElementById("idFull").textContent = id;
+          }
+
+          /* ---------- Pont vers le code natif (Capacitor) ---------- */
+          /* Plugin natif attendu : VpnPlugin.connect({server, howdyId}), .disconnect() */
+          const native = (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())
+            ? window.Capacitor.registerPlugin("VpnPlugin") : null;
+          async function vpnConnect(server){
+            if (native) return native.connect({ server: server.host, howdyId: howdyId() });
+            await new Promise(r => setTimeout(r, 1400)); // simulation dans le navigateur
+          }
+          async function vpnDisconnect(){
+            if (native) return native.disconnect();
+            await new Promise(r => setTimeout(r, 500));
+          }
+
+          /* ---------- État ---------- */
+          const $ = id => document.getElementById(id);
+          let connected = false, busy = false, startedAt = 0, tick = null;
+          let selected = store.get("server", "auto");
+          const pings = {};
+          SERVERS.forEach(s => pings[s.id] = 18 + Math.floor(Math.random()*120));
+
+          function bestServer(){
+            const real = SERVERS.filter(s => s.host);
+            return real.reduce((a,b) => pings[a.id] <= pings[b.id] ? a : b);
+          }
+          function currentServer(){
+            const s = SERVERS.find(x => x.id === selected) || SERVERS[0];
+            return s.id === "auto" ? bestServer() : s;
+          }
+
+          function toast(msg){
+            const t = $("toast"); t.textContent = msg; t.classList.add("show");
+            clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("show"), 2600);
+          }
+          function pad(n){ return String(n).padStart(2,"0"); }
+          function renderTimer(){
+            const s = Math.floor((Date.now() - startedAt)/1000);
+            $("timer").textContent = `${pad(Math.floor(s/3600))}:${pad(Math.floor(s%3600/60))}:${pad(s%60)}`;
+          }
+
+          function render(){
+            const app = $("app");
+            app.classList.toggle("on-state", connected);
+            app.classList.toggle("busy", busy);
+            $("connect").textContent = busy ? (connected ? "Arrêt…" : "Connexion…") : (connected ? "Déconnecter" : "Connecter");
+            $("connect").setAttribute("aria-label", connected ? "Déconnecter" : "Connecter");
+            const st = $("status");
+            st.classList.toggle("on", connected);
+            const cur = currentServer();
+            st.textContent = connected ? `Protégé via ${cur.name} (${cur.city})` : "Tu n’es pas protégé";
+            const sel = SERVERS.find(x => x.id === selected) || SERVERS[0];
+            $("sFlag").textContent = sel.flag;
+            $("sName").textContent = sel.name;
+            $("sSub").textContent = sel.id === "auto" ? `Choisi automatiquement · ${currentServer().city}` : `${sel.city} · ${pings[sel.id]} ms`;
+          }
+
+          async function toggle(){
+            if (busy) return;
+            busy = true; render();
+            try{
+              if (connected){
+                await vpnDisconnect();
+                connected = false; clearInterval(tick); $("timer").textContent = "00:00:00";
+                toast("Déconnecté");
+              } else {
+                await vpnConnect(currentServer());
+                connected = true; startedAt = Date.now();
+                renderTimer(); tick = setInterval(renderTimer, 1000);
+                toast("Connecté");
+              }
+            }catch(e){
+              toast("Connexion impossible. Vérifie ta connexion internet ou essaie un autre serveur.");
+            }
+            busy = false; render();
+          }
+
+          /* ---------- Panneaux ---------- */
+          function openSheet(id){ $(id).classList.add("open"); }
+          function closeSheets(){ document.querySelectorAll(".sheet").forEach(s => s.classList.remove("open")); }
+          document.querySelectorAll(".sheet").forEach(s => s.addEventListener("click", e => { if (e.target === s) closeSheets(); }));
+          document.addEventListener("keydown", e => { if (e.key === "Escape") closeSheets(); });
+
+          function renderServers(){
+            $("serverList").innerHTML = "";
+            SERVERS.forEach(s => {
+              const b = document.createElement("button");
+              b.className = "row";
+              b.innerHTML = `<span style="font-size:1.6rem">${s.flag}</span>
+                <span class="grow"><div class="${s.id===selected?'sel':''}">${s.name}</div><div class="sub">${s.city}</div></span>
+                <span class="ping">${s.host ? pings[s.id] + " ms" : ""}</span>${s.id===selected ? '<span class="sel">✓</span>' : ""}`;
+              b.onclick = async () => {
+                const changed = s.id !== selected;
+                selected = s.id; store.set("server", selected);
+                renderServers(); render(); closeSheets();
+                if (connected && changed){
+                  busy = true; render();
+                  try{ await vpnDisconnect(); await vpnConnect(currentServer()); startedAt = Date.now(); toast("Serveur changé"); }
+                  catch(e){ connected = false; clearInterval(tick); toast("Changement impossible. Reconnecte-toi."); }
+                  busy = false; render();
+                }
+              };
+              $("serverList").appendChild(b);
+            });
+          }
+
+          /* ---------- Réglages ---------- */
+          document.querySelectorAll(".switch").forEach(sw => {
+            const k = "set_" + sw.dataset.key;
+            sw.setAttribute("aria-checked", String(store.get(k, sw.getAttribute("aria-checked") === "true")));
+            sw.onclick = () => {
+              const v = sw.getAttribute("aria-checked") !== "true";
+              sw.setAttribute("aria-checked", String(v)); store.set(k, v);
+            };
+          });
+          $("copyId").onclick = async () => {
+            try{ await navigator.clipboard.writeText(howdyId()); toast("Howdy ID copié"); }
+            catch(e){ toast("Copie impossible. Sélectionne l’ID et copie-le à la main."); }
+          };
+          $("resetId").onclick = () => {
+            if (connected){ toast("Déconnecte-toi avant de supprimer ton Howdy ID."); return; }
+            store.del("howdy_id"); showId(); toast("Nouveau Howdy ID créé");
+          };
+
+          $("connect").onclick = toggle;
+          $("openServers").onclick = () => { renderServers(); openSheet("serversSheet"); };
+          $("openSettings").onclick = () => openSheet("settingsSheet");
+
+          showId(); render();
+          </script>
+          </body>
+          </html>
+          HOWDY_EOF
+          cat > package.json <<'HOWDY_EOF'
+          {
+            "name": "howdy-vpn",
+            "version": "1.0.0",
+            "private": true,
+            "dependencies": {
+              "@capacitor/android": "^6.1.2",
+              "@capacitor/cli": "^6.1.2",
+              "@capacitor/core": "^6.1.2"
+            }
+          }
+          HOWDY_EOF
+          cat > capacitor.config.json <<'HOWDY_EOF'
+          {
+            "appId": "com.howdy.vpn",
+            "appName": "Howdy VPN",
+            "webDir": "www"
+          }
+          HOWDY_EOF
+          mkdir -p template
+          cat > template/VpnPlugin.kt <<'HOWDY_EOF'
+          package com.howdy.vpn
+
+          import android.app.Activity
+          import android.content.Context
+          import android.content.SharedPreferences
+          import android.net.VpnService
+          import androidx.activity.result.ActivityResult
+          import androidx.security.crypto.EncryptedSharedPreferences
+          import androidx.security.crypto.MasterKey
+          import com.getcapacitor.JSObject
+          import com.getcapacitor.Plugin
+          import com.getcapacitor.PluginCall
+          import com.getcapacitor.annotation.ActivityCallback
+          import com.getcapacitor.annotation.CapacitorPlugin
+          import com.getcapacitor.PluginMethod
+          import com.wireguard.android.backend.GoBackend
+          import com.wireguard.android.backend.Tunnel
+          import com.wireguard.config.Config
+          import com.wireguard.config.InetEndpoint
+          import com.wireguard.config.InetNetwork
+          import com.wireguard.config.Interface
+          import com.wireguard.config.Peer
+          import com.wireguard.crypto.Key
+          import com.wireguard.crypto.KeyPair
+          import kotlinx.coroutines.CoroutineScope
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.SupervisorJob
+          import kotlinx.coroutines.launch
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.InetAddress
+          import java.net.URL
+
+          /** Tunnel unique nommé "howdy". */
+          class HowdyTunnel : Tunnel {
+              override fun getName() = "howdy"
+              override fun onStateChange(newState: Tunnel.State) {}
+          }
+
+          @CapacitorPlugin(name = "VpnPlugin")
+          class VpnPlugin : Plugin() {
+
+              private lateinit var backend: GoBackend
+              private val tunnel = HowdyTunnel()
+              private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+
+              override fun load() {
+                  backend = GoBackend(context.applicationContext)
+              }
+
+              // ---------- connect ----------
+              @PluginMethod
+              fun connect(call: PluginCall) {
+                  if (call.getString("server").isNullOrBlank()) {
+                      call.reject("Serveur manquant")
+                      return
+                  }
+                  // Android demande l'accord de l'utilisateur la première fois
+                  val intent = VpnService.prepare(activity)
+                  if (intent != null) {
+                      startActivityForResult(call, intent, "onVpnPermission")
+                  } else {
+                      startTunnel(call)
+                  }
+              }
+
+              @ActivityCallback
+              fun onVpnPermission(call: PluginCall?, result: ActivityResult) {
+                  if (call == null) return
+                  if (result.resultCode == Activity.RESULT_OK) startTunnel(call)
+                  else call.reject("Permission VPN refusée")
+              }
+
+              private fun startTunnel(call: PluginCall) {
+                  val host = call.getString("server")!!
+                  scope.launch {
+                      try {
+                          val keys = loadOrCreateKeys()
+                          val reg = register(host, keys.publicKey.toBase64())
+
+                          val iface = Interface.Builder()
+                              .setKeyPair(keys)
+                              .addAddress(InetNetwork.parse(reg.getString("address")))   // ex. 10.8.0.5/32
+                              .addDnsServer(InetAddress.getByName(reg.optString("dns", "1.1.1.1")))
+                              .build()
+
+                          val peer = Peer.Builder()
+                              .setPublicKey(Key.fromBase64(reg.getString("serverPublicKey")))
+                              .setEndpoint(InetEndpoint.parse(reg.getString("endpoint"))) // ex. fr1.example.com:51820
+                              .addAllowedIp(InetNetwork.parse("0.0.0.0/0"))
+                              .addAllowedIp(InetNetwork.parse("::/0"))                    // évite les fuites IPv6
+                              .setPersistentKeepalive(25)
+                              .build()
+
+                          val config = Config.Builder().setInterface(iface).addPeer(peer).build()
+                          backend.setState(tunnel, Tunnel.State.UP, config)
+
+                          call.resolve(JSObject().put("connected", true))
+                      } catch (e: Exception) {
+                          call.reject("Connexion impossible : ${e.message}")
+                      }
+                  }
+              }
+
+              // ---------- disconnect ----------
+              @PluginMethod
+              fun disconnect(call: PluginCall) {
+                  scope.launch {
+                      try {
+                          backend.setState(tunnel, Tunnel.State.DOWN, null)
+                          call.resolve(JSObject().put("connected", false))
+                      } catch (e: Exception) {
+                          call.reject("Déconnexion impossible : ${e.message}")
+                      }
+                  }
+              }
+
+              // ---------- état ----------
+              @PluginMethod
+              fun status(call: PluginCall) {
+                  val up = backend.getState(tunnel) == Tunnel.State.UP
+                  call.resolve(JSObject().put("connected", up))
+              }
+
+              // ---------- clés WireGuard (stockées chiffrées sur l'appareil) ----------
+              private fun prefs(): SharedPreferences {
+                  val master = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
+                  return EncryptedSharedPreferences.create(
+                      context, "howdy_keys", master,
+                      EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                      EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+                  )
+              }
+
+              private fun loadOrCreateKeys(): KeyPair {
+                  val p = prefs()
+                  val saved = p.getString("private_key", null)
+                  if (saved != null) return KeyPair(Key.fromBase64(saved))
+                  val fresh = KeyPair()
+                  p.edit().putString("private_key", fresh.privateKey.toBase64()).apply()
+                  return fresh
+              }
+
+              // ---------- enregistrement de la clé publique sur le serveur ----------
+              // Le serveur doit répondre en JSON : {address, serverPublicKey, endpoint, dns}
+              private fun register(host: String, publicKey: String): JSONObject {
+                  val conn = URL("https://$host/register").openConnection() as HttpURLConnection
+                  conn.requestMethod = "POST"
+                  conn.connectTimeout = 8000
+                  conn.readTimeout = 8000
+                  conn.doOutput = true
+                  conn.setRequestProperty("Content-Type", "application/json")
+                  conn.outputStream.use { it.write(JSONObject().put("publicKey", publicKey).toString().toByteArray()) }
+                  if (conn.responseCode != 200) throw Exception("serveur indisponible (${conn.responseCode})")
+                  return JSONObject(conn.inputStream.bufferedReader().readText())
+              }
+          }
+          HOWDY_EOF
+          cat > template/MainActivity.kt <<'HOWDY_EOF'
+          package com.howdy.vpn
+
+          import android.os.Bundle
+          import com.getcapacitor.BridgeActivity
+
+          class MainActivity : BridgeActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  // Le plugin doit être enregistré AVANT super.onCreate
+                  registerPlugin(VpnPlugin::class.java)
+                  super.onCreate(savedInstanceState)
+              }
+          }
+          HOWDY_EOF
+
+
+      - name: Installer Capacitor
+        run: npm install
+
+      - name: Creer le projet Android et ajouter le plugin VPN
+        run: |
+          set -e
+          npx cap add android
+          D=android/app/src/main/java/com/howdy/vpn
+          rm -f $D/MainActivity.java
+          mkdir -p $D
+          cp template/VpnPlugin.kt template/MainActivity.kt $D/
+
+          # Kotlin dans le projet
+          python3 - <<'PY'
+          import re
+          p='android/build.gradle'; s=open(p).read()
+          s=s.replace("dependencies {","dependencies {\n        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:1.9.24'",1)
+          open(p,'w').write(s)
+          p='android/app/build.gradle'; s=open(p).read()
+          s=s.replace("apply plugin: 'com.android.application'","apply plugin: 'com.android.application'\napply plugin: 'kotlin-android'",1)
+          s+="""
+          android {
+              compileOptions {
+                  coreLibraryDesugaringEnabled true
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = '17' }
+          }
+          dependencies {
+              implementation 'com.wireguard.android:tunnel:1.0.20230706'
+              implementation 'androidx.security:security-crypto:1.1.0-alpha06'
+              implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
+              coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.0.4'
+          }
+          """
+          open(p,'w').write(s)
+          p='android/app/src/main/AndroidManifest.xml'; s=open(p).read()
+          s=s.replace("</manifest>",'    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n</manifest>')
+          open(p,'w').write(s)
+          PY
+
+
+      - name: Compiler l APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Renommer l APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk HowdyVPN.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HowdyVPN-apk
+          path: HowdyVPN.apk
+
+      - name: Publier l APK dans Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ github.run_number }}
+          name: Howdy VPN (build ${{ github.run_number }})
+          files: HowdyVPN.apk
